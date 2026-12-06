@@ -20,7 +20,7 @@ fn main() {
                         break;
                     }
 
-                    stream.write_all(b"+PONG\r\n").unwrap()uuu;
+                    stream.write_all(b"+PONG\r\n").unwrap();
                 }
             }
 
