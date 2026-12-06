@@ -8,10 +8,11 @@ fn main() {
     // Uncomment the code below to pass the first stage
     //
     let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
+    loop {
+        let stream = listener.accept();
 
-    for stream in listener.incoming() {
         match stream {
-            Ok(mut stream) => {
+            Ok((mut stream, _)) => {
                 let mut buf = [0; 512];
                 loop {
                     let bytes_read = stream.read(&mut buf).unwrap();
@@ -19,7 +20,7 @@ fn main() {
                         break;
                     }
 
-                    stream.write_all(b"+PONG\r\n").unwrap();
+                    stream.write_all(b"+PONG\r\n").unwrap()uuu;
                 }
             }
 
