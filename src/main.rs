@@ -5,6 +5,7 @@ use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() {
+    println!("server started...");
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
     loop {
         let stream = listener.accept().await;
@@ -19,8 +20,24 @@ async fn main() {
                         if bytes_read == 0 {
                             break;
                         }
-
-                        stream.write_all(b"+PONG\r\n").await.unwrap();
+                        let input = std::str::from_utf8(&buf[..bytes_read]).unwrap();
+                        let parts: Vec<&str> = input.split("\r\n").collect();
+                        let command = parts[2].to_uppercase();
+                        let args: Vec<&str> = parts[4..]
+                            .iter()
+                            .step_by(2)
+                            .copied()
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        match command.as_str() {
+                            "PING" => stream.write_all(b"+PONG\r\n").await.unwrap(),
+                            "ECHO" => {
+                                let arg = args[0];
+                                let response = format!("${}\r\n{}\r\n", arg.len(), arg);
+                                stream.write_all(response.as_bytes()).await.unwrap()
+                            }
+                            _ => todo!(),
+                        }
                     }
                 });
             }
