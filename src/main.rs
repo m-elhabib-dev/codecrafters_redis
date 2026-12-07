@@ -1,15 +1,20 @@
 #![allow(unused_imports)]
+use std::collections::HashMap;
+use std::fmt::format;
 use std::io::Write;
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
 #[tokio::main]
 async fn main() {
-    println!("server started...");
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
+    println!("server started...");
+    let storage = Arc::new(Mutex::new(HashMap::new()));
     loop {
         let stream = listener.accept().await;
-
+        let storage = Arc::clone(&storage);
         match stream {
             Ok((mut stream, _)) => {
                 println!("accepted new connection");
@@ -20,21 +25,34 @@ async fn main() {
                         if bytes_read == 0 {
                             break;
                         }
-                        let input = std::str::from_utf8(&buf[..bytes_read]).unwrap();
-                        let parts: Vec<&str> = input.split("\r\n").collect();
-                        let command = parts[2].to_uppercase();
-                        let args: Vec<&str> = parts[4..]
-                            .iter()
-                            .step_by(2)
-                            .copied()
-                            .filter(|s| !s.is_empty())
-                            .collect();
+                        let input = String::from_utf8_lossy(&buf[..bytes_read]).to_string();
+                        let (command, args) = handle_command(input);
                         match command.as_str() {
                             "PING" => stream.write_all(b"+PONG\r\n").await.unwrap(),
                             "ECHO" => {
-                                let arg = args[0];
+                                let arg = &args[0];
                                 let response = format!("${}\r\n{}\r\n", arg.len(), arg);
                                 stream.write_all(response.as_bytes()).await.unwrap()
+                            }
+                            "SET" => {
+                                let key = args[0].clone();
+                                let value = args[1].clone();
+                                storage.lock().await.insert(key, value);
+                                stream.write_all(b"+OK\r\n").await.unwrap()
+                            }
+                            "GET" => {
+                                let key = &args[0];
+                                println!("Key: {key}");
+                                let response = match storage.lock().await.get(key) {
+                                    Some(value) => {
+                                        println!("value: {value}");
+                                        format!("${}\r\n{}\r\n", value.len(), value)
+                                    }
+                                    None => String::from("$-1\r\n"),
+                                };
+                                if let Err(e) = stream.write_all(response.as_bytes()).await {
+                                    eprintln!("Failed to send response: {e}");
+                                }
                             }
                             _ => todo!(),
                         }
@@ -46,4 +64,16 @@ async fn main() {
             }
         }
     }
+}
+
+fn handle_command(input: String) -> (String, Vec<String>) {
+    let parts: Vec<&str> = input.split("\r\n").collect();
+    let command = parts[2].to_uppercase();
+    let args: Vec<String> = parts[4..]
+        .iter()
+        .step_by(2)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    (command, args)
 }
