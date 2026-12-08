@@ -81,20 +81,55 @@ async fn main() {
                             }
                             "RPUSH" => {
                                 let key = args[0].clone();
-                                let val = args[1].clone();
-                                println!("got {key} and {val}");
+                                let first_value = args[1].clone();
                                 match storage.lock().await.get_mut(&key) {
-                                    Some(v) => {
-                                        let value = format!("{v},{val}");
-                                        *v = value.clone();
+                                    Some(current) => {
+                                        let value = match args.len() > 2 {
+                                            true => {
+                                                let mut result = String::new();
+                                                for i in 1..args.len() {
+                                                    result.push_str(&args[i].clone());
+                                                    if !result.ends_with(',') {
+                                                        result.push(',');
+                                                    }
+                                                }
+
+                                                result = format!("{current},{result}");
+
+                                                println!("existed result {result}");
+                                                result
+                                            }
+                                            false => {
+                                                if current.ends_with(',') {
+                                                    format!("{current}{first_value}")
+                                                } else {
+                                                    format!("{current},{first_value}")
+                                                }
+                                            }
+                                        };
+                                        *current = value.clone();
                                         let items: Vec<&str> = value.split(',').collect();
                                         let resp = format!(":{}\r\n", items.len());
                                         stream.write_all(resp.as_bytes()).await.unwrap();
                                     }
                                     None => {
                                         let k = key.clone();
-                                        let v = val.clone();
                                         let s = storage.clone();
+                                        let v = match args.len() > 2 {
+                                            true => {
+                                                let mut result = String::new();
+                                                for i in 1..args.len() {
+                                                    result.push_str(&args[i].clone());
+
+                                                    if !result.ends_with(',') {
+                                                        result.push(',');
+                                                    }
+                                                }
+                                                println!("new result {result}");
+                                                result
+                                            }
+                                            false => first_value.clone(),
+                                        };
                                         tokio::spawn(async move {
                                             let storage = Arc::clone(&s);
                                             storage.lock().await.insert(k, v);
