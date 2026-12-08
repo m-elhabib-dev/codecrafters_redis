@@ -79,6 +79,30 @@ async fn main() {
                                     eprintln!("Failed to send response: {e}");
                                 }
                             }
+                            "RPUSH" => {
+                                let key = args[0].clone();
+                                let val = args[1].clone();
+                                println!("got {key} and {val}");
+                                match storage.lock().await.get_mut(&key) {
+                                    Some(v) => {
+                                        let value = format!("{v},{val}");
+                                        *v = value.clone();
+                                        let items: Vec<&str> = value.split(',').collect();
+                                        let resp = format!("+{}\r\n", items.len());
+                                        stream.write_all(resp.as_bytes()).await.unwrap();
+                                    }
+                                    None => {
+                                        let k = key.clone();
+                                        let v = val.clone();
+                                        let s = storage.clone();
+                                        tokio::spawn(async move {
+                                            let storage = Arc::clone(&s);
+                                            storage.lock().await.insert(k, v);
+                                        });
+                                        stream.write_all(b"+1\r\n").await.unwrap();
+                                    }
+                                }
+                            }
                             _ => todo!(),
                         }
                     }
