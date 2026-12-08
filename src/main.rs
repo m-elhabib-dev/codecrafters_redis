@@ -88,7 +88,7 @@ async fn main() {
                                         let value = format!("{v},{val}");
                                         *v = value.clone();
                                         let items: Vec<&str> = value.split(',').collect();
-                                        let resp = format!("+{}\r\n", items.len());
+                                        let resp = format!(":{}\r\n", items.len());
                                         stream.write_all(resp.as_bytes()).await.unwrap();
                                     }
                                     None => {
@@ -99,7 +99,7 @@ async fn main() {
                                             let storage = Arc::clone(&s);
                                             storage.lock().await.insert(k, v);
                                         });
-                                        stream.write_all(b"+1\r\n").await.unwrap();
+                                        stream.write_all(b":1\r\n").await.unwrap();
                                     }
                                 }
                             }
