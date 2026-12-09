@@ -1,158 +1,35 @@
-#![allow(unused_imports)]
 use std::collections::HashMap;
-use std::fmt::format;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
+enum Value {
+    String(String),
+    List(Vec<String>),
+}
+
+type Storage = Arc<Mutex<HashMap<String, Value>>>;
+const WRONGTYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
 #[tokio::main]
 async fn main() {
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
     println!("server started...");
     let storage = Arc::new(Mutex::new(HashMap::new()));
     loop {
-        let stream = listener.accept().await;
-        let storage = Arc::clone(&storage);
-        match stream {
-            Ok((mut stream, _)) => {
+        match listener.accept().await {
+            Ok((stream, _)) => {
                 println!("accepted new connection");
-                tokio::spawn(async move {
-                    let mut buf = [0; 512];
-                    loop {
-                        let bytes_read = stream.read(&mut buf).await.unwrap();
-                        if bytes_read == 0 {
-                            break;
-                        }
-                        let input = String::from_utf8_lossy(&buf[..bytes_read]).to_string();
-                        let (command, args) = handle_command_args(input);
-                        match command.as_str() {
-                            "PING" => stream.write_all(b"+PONG\r\n").await.unwrap(),
-                            "ECHO" => {
-                                let arg = &args[0];
-                                let response = format!("${}\r\n{}\r\n", arg.len(), arg);
-                                stream.write_all(response.as_bytes()).await.unwrap()
-                            }
-                            "SET" => {
-                                let key = args[0].clone();
-                                let value = args[1].clone();
-                                if args.len() > 3 {
-                                    let k = key.clone();
-                                    let s = storage.clone();
-                                    match args[2].to_uppercase().as_str() {
-                                        "EX" => {
-                                            let secs = args[3].trim().parse::<u64>().unwrap();
-                                            tokio::spawn(async move {
-                                                let storage = Arc::clone(&s);
-                                                sleep(Duration::from_secs(secs)).await;
-                                                storage.lock().await.remove(&k);
-                                            });
-                                        }
-                                        "PX" => {
-                                            let millis = args[3].trim().parse::<u64>().unwrap();
-                                            tokio::spawn(async move {
-                                                let storage = Arc::clone(&s);
-                                                sleep(Duration::from_millis(millis)).await;
-                                                storage.lock().await.remove(&k);
-                                            });
-                                        }
-                                        _ => todo!(),
-                                    }
-                                }
-                                storage.lock().await.insert(key, value);
-                                stream.write_all(b"+OK\r\n").await.unwrap()
-                            }
-                            "GET" => {
-                                let key = &args[0];
-                                println!("Key: {key}");
-                                let response = match storage.lock().await.get(key) {
-                                    Some(value) => {
-                                        println!("value: {value}");
-                                        format!("${}\r\n{}\r\n", value.len(), value)
-                                    }
-                                    None => String::from("$-1\r\n"),
-                                };
-                                if let Err(e) = stream.write_all(response.as_bytes()).await {
-                                    eprintln!("Failed to send response: {e}");
-                                }
-                            }
-                            "RPUSH" => {
-                                let key = args[0].clone();
-                                let first_value = args[1].clone();
-                                match storage.lock().await.get_mut(&key) {
-                                    Some(current) => {
-                                        let value = match args.len() > 2 {
-                                            true => {
-                                                let mut result = String::new();
-                                                for i in 1..args.len() {
-                                                    // TODO: handle if user appended a string ends
-                                                    // with comma
-                                                    result.push_str(&args[i].clone());
-                                                    result.push(',');
-                                                }
-
-                                                result = format!("{current}{result}");
-
-                                                println!("existed result {result}");
-                                                result
-                                            }
-                                            false => {
-                                                if current.ends_with(',') {
-                                                    format!("{current}{first_value},")
-                                                } else {
-                                                    format!("{current},{first_value},")
-                                                }
-                                            }
-                                        };
-                                        *current = value.clone();
-                                        let items: Vec<&str> =
-                                            value.split(',').filter(|s| !s.is_empty()).collect();
-                                        let resp = format!(":{}\r\n", items.len());
-                                        stream.write_all(resp.as_bytes()).await.unwrap();
-                                    }
-                                    None => {
-                                        let k = key.clone();
-                                        let s = storage.clone();
-                                        let value = match args.len() > 2 {
-                                            true => {
-                                                let mut result = String::new();
-                                                for i in 1..args.len() {
-                                                    result.push_str(&args[i].clone());
-                                                    result.push(',');
-                                                }
-                                                println!("new result {result}");
-                                                result
-                                            }
-                                            false => format!("{},", first_value.clone()),
-                                        };
-                                        let v = value.clone();
-                                        tokio::spawn(async move {
-                                            let storage = Arc::clone(&s);
-                                            storage.lock().await.insert(k, value);
-                                        });
-                                        let items: Vec<&str> =
-                                            v.split(',').filter(|s| !s.is_empty()).collect();
-                                        let resp = format!(":{}\r\n", items.len());
-                                        stream.write_all(resp.as_bytes()).await.unwrap();
-                                    }
-                                }
-                            }
-                            _ => todo!(),
-                        }
-                    }
-                });
+                tokio::spawn(handle_connection(stream, Arc::clone(&storage)));
             }
-            Err(e) => {
-                println!("error: {}", e);
-            }
+            Err(e) => println!("error: {e}"),
         }
     }
 }
 
-fn handle_command_args(input: String) -> (String, Vec<String>) {
+fn parse_command(input: &str) -> (String, Vec<String>) {
     let parts: Vec<&str> = input.split("\r\n").collect();
     let command = parts[2].to_uppercase();
     let args: Vec<String> = parts[4..]
@@ -162,4 +39,61 @@ fn handle_command_args(input: String) -> (String, Vec<String>) {
         .map(|s| s.to_string())
         .collect();
     (command, args)
+}
+
+async fn handle_connection(mut stream: TcpStream, storage: Storage) {
+    let mut buf = [0; 512];
+    loop {
+        let bytes_read = stream.read(&mut buf).await.unwrap();
+        if bytes_read == 0 {
+            break;
+        }
+        let input = String::from_utf8_lossy(&buf[..bytes_read]);
+        let (command, args) = parse_command(&input);
+        let response = match command.as_str() {
+            "PING" => "+PONG\r\n".to_string(),
+            "ECHO" => format!("${}\r\n{}\r\n", args[0].len(), args[0]),
+
+            "SET" => {
+                let key = args[0].clone();
+                let value = args[1].clone();
+                if args.len() > 3 {
+                    let amount = args[3].trim().parse::<u64>().unwrap();
+                    let ttl = match args[2].to_uppercase().as_str() {
+                        "EX" => Duration::from_secs(amount),
+                        "PX" => Duration::from_millis(amount),
+                        _ => todo!(),
+                    };
+                    let (storage, key) = (storage.clone(), key.clone());
+                    tokio::spawn(async move {
+                        sleep(ttl).await;
+                        storage.lock().await.remove(&key);
+                    });
+                }
+                storage.lock().await.insert(key, Value::String(value));
+                "+OK\r\n".to_string()
+            }
+            "GET" => match storage.lock().await.get(&args[0]) {
+                Some(Value::String(value)) => format!("${}\r\n{}\r\n", value.len(), value),
+                Some(Value::List(_)) => WRONGTYPE.to_string(),
+
+                None => "$-1\r\n".to_string(),
+            },
+            "RPUSH" => {
+                let mut storage = storage.lock().await;
+                match storage
+                    .entry(args[0].clone())
+                    .or_insert_with(|| Value::List(Vec::new()))
+                {
+                    Value::List(list) => {
+                        list.extend_from_slice(&args[1..]);
+                        format!(":{}\r\n", list.len())
+                    }
+                    Value::String(_) => WRONGTYPE.to_string(),
+                }
+            }
+            _ => "-ERR unknown command\r\n".to_string(),
+        };
+        stream.write_all(response.as_bytes()).await.unwrap();
+    }
 }
