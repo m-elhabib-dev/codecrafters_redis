@@ -88,53 +88,55 @@ async fn main() {
                                             true => {
                                                 let mut result = String::new();
                                                 for i in 1..args.len() {
+                                                    // TODO: handle if user appended a string ends
+                                                    // with comma
                                                     result.push_str(&args[i].clone());
-                                                    if !result.ends_with(',') {
-                                                        result.push(',');
-                                                    }
+                                                    result.push(',');
                                                 }
 
-                                                result = format!("{current},{result}");
+                                                result = format!("{current}{result}");
 
                                                 println!("existed result {result}");
                                                 result
                                             }
                                             false => {
                                                 if current.ends_with(',') {
-                                                    format!("{current}{first_value}")
+                                                    format!("{current}{first_value},")
                                                 } else {
-                                                    format!("{current},{first_value}")
+                                                    format!("{current},{first_value},")
                                                 }
                                             }
                                         };
                                         *current = value.clone();
-                                        let items: Vec<&str> = value.split(',').collect();
+                                        let items: Vec<&str> =
+                                            value.split(',').filter(|s| !s.is_empty()).collect();
                                         let resp = format!(":{}\r\n", items.len());
                                         stream.write_all(resp.as_bytes()).await.unwrap();
                                     }
                                     None => {
                                         let k = key.clone();
                                         let s = storage.clone();
-                                        let v = match args.len() > 2 {
+                                        let value = match args.len() > 2 {
                                             true => {
                                                 let mut result = String::new();
                                                 for i in 1..args.len() {
                                                     result.push_str(&args[i].clone());
-
-                                                    if !result.ends_with(',') {
-                                                        result.push(',');
-                                                    }
+                                                    result.push(',');
                                                 }
                                                 println!("new result {result}");
                                                 result
                                             }
-                                            false => first_value.clone(),
+                                            false => format!("{},", first_value.clone()),
                                         };
+                                        let v = value.clone();
                                         tokio::spawn(async move {
                                             let storage = Arc::clone(&s);
-                                            storage.lock().await.insert(k, v);
+                                            storage.lock().await.insert(k, value);
                                         });
-                                        stream.write_all(b":1\r\n").await.unwrap();
+                                        let items: Vec<&str> =
+                                            v.split(',').filter(|s| !s.is_empty()).collect();
+                                        let resp = format!(":{}\r\n", items.len());
+                                        stream.write_all(resp.as_bytes()).await.unwrap();
                                     }
                                 }
                             }
