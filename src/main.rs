@@ -97,17 +97,25 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             "LRANGE" => {
                 let storage = storage.lock().await;
                 let key = &args[0];
-                let start = args[1].parse::<usize>().unwrap();
-                let mut end = args[2].parse::<usize>().unwrap();
+                let mut start = args[1].parse::<i64>().unwrap();
+                let mut end = args[2].parse::<i64>().unwrap();
                 let mut response = String::from("*0\r\n");
                 if storage.contains_key(key) && start <= end {
                     let value = storage.get(key).unwrap();
                     match value {
                         Value::List(items) => {
+                            let items_len = items.len() as i64;
+                            if end < 0 {
+                                end = items_len - end;
+                            }
+                            if start < 0 {
+                                start = items_len - start;
+                            }
                             // LRANGE's end index is inclusive
-                            end = (end + 1).min(items.len());
-                            if start < items.len() {
-                                let selected_items: &[String] = &items[start..end];
+                            end = (end + 1).min(items_len);
+                            if start < items_len {
+                                let selected_items: &[String] =
+                                    &items[start as usize..end as usize];
                                 response = encode_resp_array(selected_items);
                             }
                         }
