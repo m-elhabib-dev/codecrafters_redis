@@ -98,9 +98,12 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                 let storage = storage.lock().await;
                 let key = &args[0];
                 let start = args[1].parse::<usize>().unwrap();
-                let end = args[2].parse::<usize>().unwrap();
+                let mut end = args[2].parse::<usize>().unwrap();
                 let mut response = String::from("*0\r\n");
                 if storage.contains_key(key) && start < end && start < storage.len() {
+                    if end >= storage.len() {
+                        end = storage.len() - 1;
+                    }
                     let value = storage.get(key).unwrap();
                     match value {
                         Value::List(items) => {
