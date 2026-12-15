@@ -12,7 +12,9 @@ enum Value {
 }
 
 type Storage = Arc<Mutex<HashMap<String, Value>>>;
+
 const WRONGTYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+
 #[tokio::main]
 async fn main() {
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
@@ -92,8 +94,36 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                     Value::String(_) => WRONGTYPE.to_string(),
                 }
             }
+            "LRANGE" => {
+                let storage = storage.lock().await;
+                let key = &args[0];
+                let start = args[1].parse::<usize>().unwrap();
+                let end = args[2].parse::<usize>().unwrap();
+                let mut response = String::from("*0\r\n");
+                if storage.contains_key(key) && start < end && start < storage.len() {
+                    let value = storage.get(key).unwrap();
+                    match value {
+                        Value::List(items) => {
+                            let selected_items: &[String] = &items[start..end];
+                            response = encode_resp_array(selected_items);
+                        }
+                        _ => todo!("we donot support this yet"),
+                    }
+                }
+                response
+            }
             _ => "-ERR unknown command\r\n".to_string(),
         };
         stream.write_all(response.as_bytes()).await.unwrap();
     }
+}
+
+fn encode_resp_array(items: &[String]) -> String {
+    let mut response = format!("*{}\r\n", items.len());
+
+    for item in items {
+        response.push_str(&format!("${}\r\n{}\r\n", item.len(), item));
+    }
+
+    response
 }
