@@ -100,15 +100,17 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                 let start = args[1].parse::<usize>().unwrap();
                 let mut end = args[2].parse::<usize>().unwrap();
                 let mut response = String::from("*0\r\n");
-                if storage.contains_key(key) && start < end && start < storage.len() {
-                    if end >= storage.len() {
-                        end = storage.len() - 1;
-                    }
+                if storage.contains_key(key) && start < end {
                     let value = storage.get(key).unwrap();
                     match value {
                         Value::List(items) => {
-                            let selected_items: &[String] = &items[start..end];
-                            response = encode_resp_array(selected_items);
+                            if end >= items.len() {
+                                end = items.len();
+                            }
+                            if start < items.len() {
+                                let selected_items: &[String] = &items[start..end];
+                                response = encode_resp_array(selected_items);
+                            }
                         }
                         _ => todo!("we donot support this yet"),
                     }
