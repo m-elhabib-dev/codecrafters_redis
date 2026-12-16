@@ -122,6 +122,16 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                     None => encode_resp_array(&[]),
                 }
             }
+            "LLEN" => {
+                let storage = storage.lock().await;
+                match storage.get(&args[0]) {
+                    Some(Value::List(items)) => {
+                        format!(":{}\r\n", items.len())
+                    }
+                    Some(_) => WRONGTYPE.to_string(),
+                    None => ":0\r\n".to_string(),
+                }
+            }
             _ => "-ERR unknown command\r\n".to_string(),
         };
         stream.write_all(response.as_bytes()).await.unwrap();
