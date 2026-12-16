@@ -95,6 +95,21 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                     Value::String(_) => WRONGTYPE.to_string(),
                 }
             }
+            "LPUSH" => {
+                let mut storage = storage.lock().await;
+                match storage
+                    .entry(args[0].clone())
+                    .or_insert_with(|| Value::List(Vec::new()))
+                {
+                    Value::List(list) => {
+                        for arg in &args[1..] {
+                            list.insert(0, arg.to_string());
+                        }
+                        format!(":{}\r\n", list.len())
+                    }
+                    Value::String(_) => WRONGTYPE.to_string(),
+                }
+            }
             "LRANGE" => {
                 let storage = storage.lock().await;
                 let start = args[1].parse::<i64>().unwrap();
