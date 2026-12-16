@@ -1,17 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
-use tokio::time::sleep;
+use tokio::sync::{Mutex, oneshot};
+use tokio::time::{sleep, timeout};
 
 enum Value {
     String(String),
     List(Vec<String>),
 }
 
-type Storage = Arc<Mutex<HashMap<String, Value>>>;
+#[derive(Default)]
+struct Db {
+    data: HashMap<String, Value>,
+    waiters: HashMap<String, VecDeque<oneshot::Sender<String>>>,
+}
+
+type Storage = Arc<Mutex<Db>>;
 
 const WRONGTYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
 
@@ -19,7 +25,7 @@ const WRONGTYPE: &str = "-WRONGTYPE Operation against a key holding the wrong ki
 async fn main() {
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
     println!("server started...");
-    let storage = Arc::new(Mutex::new(HashMap::new()));
+    let storage = Storage::default();
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
@@ -69,21 +75,22 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                     let (storage, key) = (storage.clone(), key.clone());
                     tokio::spawn(async move {
                         sleep(ttl).await;
-                        storage.lock().await.remove(&key);
+                        storage.lock().await.data.remove(&key);
                     });
                 }
-                storage.lock().await.insert(key, Value::String(value));
+                storage.lock().await.data.insert(key, Value::String(value));
                 "+OK\r\n".to_string()
             }
-            "GET" => match storage.lock().await.get(&args[0]) {
+            "GET" => match storage.lock().await.data.get(&args[0]) {
                 Some(Value::String(value)) => format!("${}\r\n{}\r\n", value.len(), value),
                 Some(Value::List(_)) => WRONGTYPE.to_string(),
 
                 None => "$-1\r\n".to_string(),
             },
             "RPUSH" => {
-                let mut storage = storage.lock().await;
-                match storage
+                let mut db = storage.lock().await;
+                let response = match db
+                    .data
                     .entry(args[0].clone())
                     .or_insert_with(|| Value::List(Vec::new()))
                 {
@@ -92,11 +99,14 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                         format!(":{}\r\n", list.len())
                     }
                     Value::String(_) => WRONGTYPE.to_string(),
-                }
+                };
+                serve_waiters(&mut db, &args[0]);
+                response
             }
             "LPUSH" => {
-                let mut storage = storage.lock().await;
-                match storage
+                let mut db = storage.lock().await;
+                let response = match db
+                    .data
                     .entry(args[0].clone())
                     .or_insert_with(|| Value::List(Vec::new()))
                 {
@@ -107,13 +117,16 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                         format!(":{}\r\n", list.len())
                     }
                     Value::String(_) => WRONGTYPE.to_string(),
-                }
+                };
+                serve_waiters(&mut db, &args[0]);
+                response
             }
             "LRANGE" => {
-                let storage = storage.lock().await;
+                let db = storage.lock().await;
                 let start = args[1].parse::<i64>().unwrap();
                 let end = args[2].parse::<i64>().unwrap();
-                match storage.get(&args[0]) {
+
+                match db.data.get(&args[0]) {
                     Some(Value::List(items)) => {
                         encode_resp_array(&items[lrange_bounds(start, end, items.len())])
                     }
@@ -123,7 +136,7 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             }
             "LLEN" => {
                 let storage = storage.lock().await;
-                match storage.get(&args[0]) {
+                match storage.data.get(&args[0]) {
                     Some(Value::List(items)) => {
                         format!(":{}\r\n", items.len())
                     }
@@ -133,7 +146,7 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             }
             "LPOP" => {
                 let mut storage = storage.lock().await;
-                match storage.get_mut(&args[0]) {
+                match storage.data.get_mut(&args[0]) {
                     Some(Value::List(items)) => {
                         if items.is_empty() {
                             "$-1\r\n".to_string()
@@ -152,6 +165,8 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                     None => "$-1\r\n".to_string(),
                 }
             }
+            // I used Claude too much on this command, may I come later and see it easy
+            "BLPOP" => blpop(&storage, &args[0], args[1].parse().unwrap()).await,
             _ => "-ERR unknown command\r\n".to_string(),
         };
         stream.write_all(response.as_bytes()).await.unwrap();
@@ -179,4 +194,52 @@ fn lrange_bounds(start: i64, end: i64, len: usize) -> std::ops::Range<usize> {
 
     let end = end.saturating_add(1).clamp(start, len);
     start as usize..end as usize
+}
+
+async fn blpop(storage: &Storage, key: &str, secs: f64) -> String {
+    let mut rx = {
+        let mut db = storage.lock().await;
+        match db.data.get_mut(key) {
+            Some(Value::List(list)) if !list.is_empty() => {
+                let item = list.remove(0);
+                return encode_resp_array(&[key.to_string(), item]);
+            }
+            Some(Value::String(_)) => return WRONGTYPE.to_string(),
+            _ => {}
+        }
+        let (tx, rx) = oneshot::channel();
+        db.waiters.entry(key.to_string()).or_default().push_back(tx);
+        rx
+    };
+    let received = if secs == 0.0 {
+        (&mut rx).await.ok()
+    } else {
+        match timeout(Duration::from_secs_f64(secs), &mut rx).await {
+            Ok(result) => result.ok(),
+            Err(_) => {
+                let _db = storage.lock().await;
+                rx.try_recv().ok()
+            }
+        }
+    };
+    match received {
+        Some(item) => encode_resp_array(&[key.to_string(), item]),
+        None => "*-1\r\n".to_string(),
+    }
+}
+
+fn serve_waiters(db: &mut Db, key: &str) {
+    let Some(Value::List(list)) = db.data.get_mut(key) else {
+        return;
+    };
+    let Some(queue) = db.waiters.get_mut(key) else {
+        return;
+    };
+
+    while !list.is_empty() {
+        let Some(tx) = queue.pop_front() else { break };
+        if let Err(item) = tx.send(list.remove(0)) {
+            list.insert(0, item);
+        }
+    }
 }
