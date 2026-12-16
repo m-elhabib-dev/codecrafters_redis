@@ -135,11 +135,17 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                 let mut storage = storage.lock().await;
                 match storage.get_mut(&args[0]) {
                     Some(Value::List(items)) => {
-                        if !items.is_empty() {
-                            let s = items.remove(0);
-                            format!("${}\r\n{}\r\n", s.len(), s)
-                        } else {
+                        if items.is_empty() {
                             "$-1\r\n".to_string()
+                        } else {
+                            if args.len() > 1 {
+                                let end = args[1].parse::<usize>().unwrap();
+                                let s: Vec<String> = items.drain(0..end).collect();
+                                encode_resp_array(&s)
+                            } else {
+                                let s = items.remove(0);
+                                format!("${}\r\n{}\r\n", s.len(), s)
+                            }
                         }
                     }
                     Some(_) => WRONGTYPE.to_string(),
