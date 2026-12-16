@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::env::args;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -96,44 +97,15 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             }
             "LRANGE" => {
                 let storage = storage.lock().await;
-                let key = &args[0];
-                let mut start = args[1].parse::<i64>().unwrap();
-                let mut end = args[2].parse::<i64>().unwrap();
-                let mut response = String::from("*0\r\n");
-                if storage.contains_key(key) {
-                    println!("hello ma frnd");
-                    let value = storage.get(key).unwrap();
-                    match value {
-                        Value::List(items) => {
-                            let items_len = items.len() as i64;
-                            if start < 0 {
-                                println!("Start Before: {start}");
-                                start += items_len;
-                                if start < 0 {
-                                    start = 0;
-                                }
-                                println!("Start After: {start}");
-                            }
-                            if end < 0 {
-                                println!("End Before: {end}");
-                                end += items_len;
-                                if end < 0 {
-                                    end = 0;
-                                }
-                                println!("End After: {end}");
-                            }
-                            // LRANGE's end index is inclusive
-                            end = (end + 1).min(items_len);
-                            if start < items_len && start <= end {
-                                let selected_items: &[String] =
-                                    &items[start as usize..end as usize];
-                                response = encode_resp_array(selected_items);
-                            }
-                        }
-                        _ => todo!("we donot support this yet"),
+                let start = args[1].parse::<i64>().unwrap();
+                let end = args[2].parse::<i64>().unwrap();
+                match storage.get(&args[0]) {
+                    Some(Value::List(items)) => {
+                        encode_resp_array(&items[lrange_bounds(start, end, items.len())])
                     }
+                    Some(_) => WRONGTYPE.to_string(),
+                    None => encode_resp_array(&[]),
                 }
-                response
             }
             _ => "-ERR unknown command\r\n".to_string(),
         };
@@ -149,4 +121,17 @@ fn encode_resp_array(items: &[String]) -> String {
     }
 
     response
+}
+
+fn lrange_bounds(start: i64, end: i64, len: usize) -> std::ops::Range<usize> {
+    let len = len as i64;
+    let start = if start < 0 {
+        (start + len).max(0)
+    } else {
+        start.min(len)
+    };
+    let end = if end < 0 { (end + len).max(0) } else { end };
+
+    let end = end.saturating_add(1).clamp(start, len);
+    start as usize..end as usize
 }
