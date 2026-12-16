@@ -109,11 +109,17 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                             if start < 0 {
                                 println!("Start Before: {start}");
                                 start += items_len;
+                                if start < 0 {
+                                    start = 0;
+                                }
                                 println!("Start After: {start}");
                             }
                             if end < 0 {
                                 println!("End Before: {end}");
                                 end += items_len;
+                                if end < 0 {
+                                    end = 0;
+                                }
                                 println!("End After: {end}");
                             }
                             // LRANGE's end index is inclusive
