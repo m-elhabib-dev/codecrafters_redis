@@ -135,9 +135,9 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                 let mut storage = storage.lock().await;
                 match storage.get_mut(&args[0]) {
                     Some(Value::List(items)) => {
-                        if items.len() > 0 {
+                        if !items.is_empty() {
                             let s = items.remove(0);
-                            format!("$1\r\n{}\r\n", s)
+                            format!("${}\r\n{}\r\n", s.len(), s)
                         } else {
                             "$-1\r\n".to_string()
                         }
