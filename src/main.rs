@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::env::args;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -130,6 +129,21 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                     }
                     Some(_) => WRONGTYPE.to_string(),
                     None => ":0\r\n".to_string(),
+                }
+            }
+            "LPOP" => {
+                let mut storage = storage.lock().await;
+                match storage.get_mut(&args[0]) {
+                    Some(Value::List(items)) => {
+                        if items.len() > 0 {
+                            let s = items.remove(0);
+                            format!("$1\r\n{}\r\n", s)
+                        } else {
+                            "$-1\r\n".to_string()
+                        }
+                    }
+                    Some(_) => WRONGTYPE.to_string(),
+                    None => "$-1\r\n".to_string(),
                 }
             }
             _ => "-ERR unknown command\r\n".to_string(),
