@@ -167,6 +167,12 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             }
             // I used Claude too much on this command, may I come later and see it easy
             "BLPOP" => blpop(&storage, &args[0], args[1].parse().unwrap()).await,
+            "TYPE" => match storage.lock().await.data.get(&args[0]) {
+                Some(Value::String(_)) => "+string\r\n".to_string(),
+                Some(Value::List(_)) => "+list\r\n".to_string(),
+
+                None => "+none\r\n".to_string(),
+            },
             _ => "-ERR unknown command\r\n".to_string(),
         };
         stream.write_all(response.as_bytes()).await.unwrap();
