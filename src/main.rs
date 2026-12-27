@@ -9,6 +9,12 @@ use tokio::time::{sleep, timeout};
 enum Value {
     String(String),
     List(Vec<String>),
+    Stream(Vec<StreamItem>),
+}
+
+struct StreamItem {
+    id: String,
+    fields: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -84,6 +90,7 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             "GET" => match storage.lock().await.data.get(&args[0]) {
                 Some(Value::String(value)) => format!("${}\r\n{}\r\n", value.len(), value),
                 Some(Value::List(_)) => WRONGTYPE.to_string(),
+                Some(Value::Stream(_)) => WRONGTYPE.to_string(),
 
                 None => "$-1\r\n".to_string(),
             },
@@ -99,6 +106,7 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                         format!(":{}\r\n", list.len())
                     }
                     Value::String(_) => WRONGTYPE.to_string(),
+                    Value::Stream(_) => WRONGTYPE.to_string(),
                 };
                 serve_waiters(&mut db, &args[0]);
                 response
@@ -117,6 +125,7 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
                         format!(":{}\r\n", list.len())
                     }
                     Value::String(_) => WRONGTYPE.to_string(),
+                    Value::Stream(_) => WRONGTYPE.to_string(),
                 };
                 serve_waiters(&mut db, &args[0]);
                 response
@@ -167,12 +176,40 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             }
             // I used Claude too much on this command, may I come later and see it easy
             "BLPOP" => blpop(&storage, &args[0], args[1].parse().unwrap()).await,
+            // STREAMS
             "TYPE" => match storage.lock().await.data.get(&args[0]) {
                 Some(Value::String(_)) => "+string\r\n".to_string(),
                 Some(Value::List(_)) => "+list\r\n".to_string(),
+                Some(Value::Stream(_)) => "+stream\r\n".to_string(),
 
                 None => "+none\r\n".to_string(),
             },
+            "XADD" => {
+                if args.len() > 2 && args.len() % 2 == 0 {
+                    let fields: Vec<_> = args[2..]
+                        .chunks_exact(2)
+                        .map(|p| (p[0].clone(), p[1].clone()))
+                        .collect();
+                    let mut db = storage.lock().await;
+                    match db
+                        .data
+                        .entry(args[0].clone())
+                        .or_insert_with(|| Value::Stream(Vec::new()))
+                    {
+                        Value::Stream(stream) => {
+                            let id = args[1].clone();
+                            let response = format!("${}\r\n{}\r\n", id.len(), id);
+                            let stream_item = StreamItem { id, fields };
+                            stream.push(stream_item);
+                            response
+                        }
+
+                        _ => WRONGTYPE.to_string(),
+                    }
+                } else {
+                    "-ERR wrong number of arguments for 'xadd' command\r\n".to_string()
+                }
+            }
             _ => "-ERR unknown command\r\n".to_string(),
         };
         stream.write_all(response.as_bytes()).await.unwrap();
