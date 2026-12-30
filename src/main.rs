@@ -13,7 +13,7 @@ enum Value {
 }
 
 struct StreamItem {
-    id: String,
+    id: (u64, u64),
     fields: Vec<(String, String)>,
 }
 
@@ -186,25 +186,35 @@ async fn handle_connection(mut stream: TcpStream, storage: Storage) {
             },
             "XADD" => {
                 if args.len() > 2 && args.len() % 2 == 0 {
-                    let fields: Vec<_> = args[2..]
-                        .chunks_exact(2)
-                        .map(|p| (p[0].clone(), p[1].clone()))
-                        .collect();
-                    let mut db = storage.lock().await;
-                    match db
-                        .data
-                        .entry(args[0].clone())
-                        .or_insert_with(|| Value::Stream(Vec::new()))
-                    {
-                        Value::Stream(stream) => {
-                            let id = args[1].clone();
-                            let response = format!("${}\r\n{}\r\n", id.len(), id);
-                            let stream_item = StreamItem { id, fields };
-                            stream.push(stream_item);
-                            response
+                    match parse_id(&args[1]) {
+                        None => "-ERR Invalid stream ID specified as stream command argument\r\n"
+                            .to_string(),
+                        Some((0, 0)) => {
+                            "-ERR The ID specified in XADD must be greater than 0-0\r\n".to_string()
                         }
-
-                        _ => WRONGTYPE.to_string(),
+                        Some(id) => {
+                            let fields: Vec<_> = args[2..]
+                                .chunks_exact(2)
+                                .map(|p| (p[0].clone(), p[1].clone()))
+                                .collect();
+                            let mut db = storage.lock().await;
+                            match db
+                                .data
+                                .entry(args[0].clone())
+                                .or_insert_with(|| Value::Stream(Vec::new()))
+                            {
+                                Value::Stream(stream) => {
+                                    if stream.last().is_some_and(|last| id <= last.id) {
+                                        "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n".to_string()
+                                    } else {
+                                        stream.push(StreamItem { id, fields });
+                                        let id = format!("{}-{}", id.0, id.1);
+                                        format!("${}\r\n{}\r\n", id.len(), id)
+                                    }
+                                }
+                                _ => WRONGTYPE.to_string(),
+                            }
+                        }
                     }
                 } else {
                     "-ERR wrong number of arguments for 'xadd' command\r\n".to_string()
@@ -285,4 +295,11 @@ fn serve_waiters(db: &mut Db, key: &str) {
             list.insert(0, item);
         }
     }
+}
+
+fn parse_id(s: &str) -> Option<(u64, u64)> {
+    let (millis, seq) = s.split_once('-')?;
+    let millis = millis.parse::<u64>().ok()?;
+    let seq = seq.parse::<u64>().ok()?;
+    Some((millis, seq))
 }
